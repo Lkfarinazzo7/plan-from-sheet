@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, afterEach } from 'vitest';
-import { render, screen, cleanup, within } from '@testing-library/react';
+import { render, screen, cleanup, within, fireEvent } from '@testing-library/react';
 import { DREWaterfall } from '../components/DREWaterfall';
 import { fetchAllRows, lancamentosParaRelatorio, relatorioDRE, projetarCaixa } from '../lib/financialReporting';
 import type { LancamentoDRE } from '../../supabase/functions/odisseia-mcp/dre';
@@ -54,6 +54,7 @@ describe('consumo de dados e paridade UI/motor', () => {
     expect(data.margemOperacional).toBe(3300);
     expect(data.resultadoLiquido).toBe(3050);
     render(<DREWaterfall dre={data} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir DRE' }));
     const table = screen.getByRole('table', { name: 'DRE por Competência' });
     const labels = within(table).getAllByRole('rowheader').map(x => x.textContent);
     expect(labels.indexOf('Margem de contribuição')).toBeLessThan(labels.indexOf('(−) Despesas fixas'));
@@ -69,6 +70,7 @@ describe('consumo de dados e paridade UI/motor', () => {
       row('receita', 20000, null), row('despesa', 50, 'despesas_fixas', { competencia: null, data_legada: '2026-08-01' }),
     ], '2026-08-01', '2026-08-31', 'competencia', {});
     render(<DREWaterfall dre={data} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir DRE' }));
     const aviso = screen.getByRole('status', { name: 'Qualidade dos dados do DRE' });
     expect(aviso.textContent).toMatch(/20\.000,00/);
     expect(aviso.textContent).toMatch(/sem a data exigida/);
@@ -81,6 +83,7 @@ describe('consumo de dados e paridade UI/motor', () => {
     const a = relatorioDRE(records, '2026-08-01', '2026-08-31', 'competencia', {});
     const b = relatorioDRE(records, '2026-08-01', '2026-08-31', 'realizado', {});
     const { rerender } = render(<DREWaterfall dre={a} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir DRE' }));
     expect(screen.getByRole('table', { name: 'DRE por Competência' })).toBeInTheDocument();
     rerender(<DREWaterfall dre={b} />);
     expect(screen.getByRole('table', { name: 'DRE por Caixa realizado' })).toBeInTheDocument();

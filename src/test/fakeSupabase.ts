@@ -108,7 +108,7 @@ class Query implements PromiseLike<{ data: any; error: any; count?: number }> {
       rows.push(created);
       return { data: [created], error: null, count: 1 };
     }
-    const hit = rows.filter((r) => matches(r, this.filters));
+    const hit = rows.filter((r) => this.db.canRead(this.table, r) && matches(r, this.filters));
     if (this.mode === 'update') {
       hit.forEach((r) => {
         Object.assign(r, clone(this.payload));
@@ -160,11 +160,12 @@ const CAMPOS_UPDATE: Record<string, string[]> = {
   subcategorias_despesa: ['nome', 'categoria_id', 'grupo_dre', 'ativo'],
   series_recorrencia: ['nome', 'ativa', 'encerrada_em', 'motivo_encerramento', 'unidade_negocio', 'categoria_id', 'subcategoria_id', 'setor_id'],
   receitas: ['data', 'descricao', 'categoria', 'categoria_id', 'subcategoria_id', 'setor_id', 'responsavel', 'recorrente', 'operadora_id', 'vendedor_id', 'contrato_id', 'valor', 'status', 'unidade_negocio', 'observacoes', 'competencia', 'vencimento', 'data_recebimento', 'ocorrencia', 'serie_id', 'cancelado', 'cancelado_em', 'motivo_cancelamento'],
-  despesas: ['data', 'descricao', 'categoria_id', 'subcategoria_id', 'setor_id', 'responsavel', 'recorrente', 'tipo', 'valor', 'status', 'unidade_negocio', 'observacoes', 'competencia', 'vencimento', 'data_pagamento', 'ocorrencia', 'serie_id', 'cancelado', 'cancelado_em', 'motivo_cancelamento'],
+  despesas: ['data', 'descricao', 'categoria_id', 'subcategoria_id', 'setor_id', 'responsavel', 'recorrente', 'tipo', 'valor', 'status', 'unidade_negocio', 'observacoes', 'competencia', 'vencimento', 'data_pagamento', 'ocorrencia', 'serie_id', 'cancelado', 'cancelado_em', 'motivo_cancelamento', 'vendedor_id'],
 };
 export class FakeDb {
   private tables = new Map<string, Row[]>();
   private seq = 0;
+  private hidden = new Map<string, Set<string>>();
   /** Usuário da sessão (equivale a auth.uid() nas checagens da RPC). */
   userId: string;
 
@@ -180,6 +181,10 @@ export class FakeDb {
     if (!this.tables.has(table)) this.tables.set(table, []);
     return this.tables.get(table)!;
   }
+
+  /** Simula apenas linhas não visíveis ao cliente; não inventa tenant em cadastros globais. */
+  hideIds(table: string, ids: string[]) { this.hidden.set(table, new Set(ids)); }
+  canRead(table: string, row: Row) { return !this.hidden.get(table)?.has(row.id); }
 
   nextId() {
     this.seq += 1;
@@ -240,6 +245,7 @@ export class FakeDb {
 
           // Valida TUDO antes de tocar em qualquer linha.
           const alvos: Array<[Row, any]> = [];
+          const ignorados: Row[] = [];
           const vistos = new Set<string>();
           for (const it of [...inserts, ...updates]) {
             const permitidos = (it.row ? CAMPOS_INSERT : CAMPOS_UPDATE)[it.tabela];
@@ -261,6 +267,21 @@ export class FakeDb {
             const row = db.rows(it.tabela).find((r) => r.id === it.id && (r.user_id === undefined || r.user_id === db.userId));
             if (!row) return err(`Registro ${it.id} não encontrado em ${it.tabela} (ou sem acesso)`);
             if (it.versao == null) return err(`Alteração de ${it.id} sem versão de referência: refaça o preparo.`);
+            // Mesmo contrato da RPC SQL: o catálogo é compartilhado do projeto,
+            // inativos são válidos; nunca substitui um corretor já diferente.
+            const patch = clone(it.patch || {});
+            if (it.tabela === 'despesas' && Object.prototype.hasOwnProperty.call(patch, 'vendedor_id')) {
+              const seller = db.rows('vendedores').find((v) => v.id === patch.vendedor_id);
+              if (!seller || !patch.vendedor_id) return err('Corretor não encontrado no cadastro autorizado.');
+              if (row.vendedor_id != null && row.vendedor_id !== patch.vendedor_id) return err('Conflito: a despesa já está vinculada a outro corretor.');
+              if (row.vendedor_id === patch.vendedor_id) {
+                if (Object.keys(patch).length === 1 && !Object.keys(it.refs || {}).length) {
+                  ignorados.push({ tabela: it.tabela, id: it.id, vendedor_id: patch.vendedor_id, motivo: 'Vínculo do corretor já estava correto; nenhuma gravação.' });
+                  continue;
+                }
+                delete patch.vendedor_id;
+              }
+            }
             if (row.versao !== it.versao) return err(`Registro ${it.id} foi alterado depois do preparo (versão ${row.versao} vs ${it.versao}). Refaça o preparo.`);
             if (['despesas', 'receitas'].includes(it.tabela)) {
               const dateCol = it.tabela === 'despesas' ? 'data_pagamento' : 'data_recebimento';
@@ -269,7 +290,7 @@ export class FakeDb {
               if (paid && (it.patch?.cancelado || (it.patch?.status !== undefined && it.patch.status !== row.status) || (row[dateCol] != null && it.patch?.[dateCol] === null))) return err('A alteração não pode remover uma liquidação histórica.');
               if (paid && row.valor > 0 && it.patch?.valor !== undefined && it.patch.valor <= 0) return err('A alteração não pode zerar uma liquidação histórica.');
             }
-            alvos.push([row, it]);
+            alvos.push([row, { ...it, patch }]);
           }
 
           const refs = new Map<string, string>();
@@ -305,9 +326,11 @@ export class FakeDb {
           }
           op.status = 'executed';
           op.executed_at = new Date().toISOString();
-          op.item_count = total;
+          const applied = inseridos.length + atualizados.length;
+          op.item_count = applied;
           // Prévia, argumentos e plano permanecem intactos; execução tem coluna própria.
-          op.resultado = { ok: true, itens: total, antes: atualizados.map((a) => a.antes), depois: [...inseridos.map((i) => i.registro), ...atualizados.map((a) => a.depois)] };
+          op.resultado = { ok: true, itens: applied, total_solicitado: total, total_ignorados: ignorados.length, ignorados,
+            antes: atualizados.map((a) => a.antes), depois: [...inseridos.map((i) => i.registro), ...atualizados.map((a) => a.depois)] };
           return { data: clone(op.resultado), error: null };
         }
         return { data: null, error: { message: `rpc desconhecida: ${fn}` } };

@@ -361,12 +361,25 @@ export function buildServer(ctx: Ctx) {
       assertNoIdentityArgs(args);
       const tabela = origem === 'receita' ? 'receitas' : 'despesas';
       const select = origem === 'receita' ? '*, vendedores(nome), operadoras(nome)' : '*';
+      if (origem === 'despesa' && args.sem_corretor === true && args.vendedor_id) return fail('sem_corretor:true não pode ser combinado com vendedor_id.');
       let q = applyUnidade(applyPeriodo(ctx.supabase.from(tabela).select(select), args), args.unidade);
+      if (origem === 'despesa') {
+        if (args.vendedor_id) q = q.eq('vendedor_id', args.vendedor_id);
+        if (args.sem_corretor === true) q = q.is('vendedor_id', null);
+        if (args.sem_corretor === false) q = q.not('vendedor_id', 'is', null);
+      }
       if (args.status) q = q.eq('status', args.status);
       if (args.tipo) q = q.eq('tipo', args.tipo);
       if (args.responsavel) q = q.ilike('responsavel', '%' + args.responsavel + '%');
       if (args.busca) q = q.ilike('descricao', '%' + args.busca + '%');
       const [rows, cad] = await Promise.all([todos<any>(q), cadastrosFinanceiros()]);
+      const corretores = new Map<string, any>();
+      if (origem === 'despesa') {
+        const ids = [...new Set(rows.map(x => x.vendedor_id).filter(Boolean))];
+        for (let i = 0; i < ids.length; i += 200) {
+          for (const v of await todos<any>(ctx.supabase.from('vendedores').select('id,nome,ativo').in('id', ids.slice(i, i + 200)))) corretores.set(v.id, v);
+        }
+      }
       let itens = rows.filter(x => args.incluir_cancelados === true || (!x.cancelado && !STATUS_CANCELADO.includes(String(x.status))))
         .map(x => {
           const cat = cad.categorias.get(x.categoria_id) ?? x.categorias_despesa;
@@ -384,7 +397,10 @@ export function buildServer(ctx: Ctx) {
             data_efetiva: (origem === 'receita' ? x.data_recebimento : x.data_pagamento) ?? null,
             cancelado: x.cancelado ?? false, serie_id: x.serie_id ?? null, ocorrencia: x.ocorrencia ?? null, versao: x.versao ?? null,
             contrato_id: x.contrato_id ?? null,
-            vendedor: x.vendedores?.nome ?? null, operadora: x.operadoras?.nome ?? null,
+            vendedor_id: x.vendedor_id ?? null,
+            vendedor: (origem === 'despesa' ? corretores.get(x.vendedor_id)?.nome : x.vendedores?.nome) ?? null,
+            ...(origem === 'despesa' ? { vendedor_nome: corretores.get(x.vendedor_id)?.nome ?? null, corretor: x.vendedor_id ? { id: x.vendedor_id, nome: corretores.get(x.vendedor_id)?.nome ?? null } : null } : {}),
+            operadora: x.operadoras?.nome ?? null,
           };
         });
       // Filtros por referência são aplicados ANTES da contagem e da paginação.
@@ -404,8 +420,8 @@ export function buildServer(ctx: Ctx) {
   }, args => listarLancamentos('receita', args));
 
   server.registerTool(TOOL.LISTAR_DESPESAS, {
-    title: 'Listar despesas', description: 'Lista despesas incluindo tipo Fixo/Variável, categoria/subcategoria/grupo, setor/unidade, datas explícitas, recorrência e versão. Filtros precedem paginação.',
-    inputSchema: { ...filtrosLancamento, tipo: z.string().optional() }, annotations: RO_STRICT,
+    title: 'Listar despesas', description: 'Lista despesas e seu Corretor (vendedor_id/vendedor_nome), inclusive sem corretor, com paginação e sem exigir período. Filtros precedem paginação.',
+    inputSchema: { ...filtrosLancamento, tipo: z.string().optional(), vendedor_id: z.string().uuid().optional().describe('Filtra pelo Corretor vinculado.'), sem_corretor: z.boolean().optional().describe('true: somente sem Corretor; false: somente vinculadas. Omitido: todas. Não exige período.') }, annotations: RO_STRICT,
   }, args => listarLancamentos('despesa', args));
 
   server.registerTool(
@@ -1045,7 +1061,7 @@ export function buildServer(ctx: Ctx) {
 
   /** Campos aceitos na alteração (individual e em lote). Omitido preserva; null limpa. */
   const alteracaoShape = {
-    tipo_lancamento: z.enum(['receita', 'despesa']),
+    tipo_lancamento: z.enum(['receita', 'despesa']).optional().describe('Obrigatório nas alterações gerais. Com vendedor_id, pode ser omitido e assume despesa.'),
     id: z.string().uuid().describe('ID do lançamento.'),
     data: dataStr('Data legada do lançamento.').optional(),
     descricao: z.string().trim().min(1).max(300).optional(),
@@ -1067,6 +1083,7 @@ export function buildServer(ctx: Ctx) {
     recorrente: z.boolean().optional().describe('Independente do tipo; encerrar série requer a ferramenta específica.'),
     operadora: z.string().optional().describe('Somente receitas: nome da operadora.'),
     vendedor: z.string().optional().describe('Somente receitas: nome do vendedor.'),
+    vendedor_id: z.string().uuid().optional().describe('Somente despesas: ID do cadastro de Corretor. Aceita inativo histórico, não sobrescreve vínculo existente diferente. Omitir preserva.'),
   };
 
   async function resolverSubcategoria(nome: string, categoriaId: string | null) {
@@ -1080,6 +1097,27 @@ export function buildServer(ctx: Ctx) {
   }
 
   /** Campo omitido preserva; null limpa apenas o campo explicitamente informado. */
+  async function previaCorretor(args: Record<string, any>, atual: Record<string, any>) {
+    if (args.vendedor_id === undefined) return null;
+    if (args.tipo_lancamento !== 'despesa') throw new Error('vendedor_id nesta ferramenta é exclusivo para despesas; receitas mantêm o parâmetro vendedor.');
+    // O cadastro é compartilhado no projeto, sem coluna user_id. A consulta usa
+    // exclusivamente o cliente autenticado/RLS da conta, nunca service_role.
+    const { data: proposto, error } = await ctx.supabase.from('vendedores').select('id,nome,ativo').eq('id', args.vendedor_id).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!proposto) throw new Error('Corretor não encontrado ou sem acesso no cadastro desta conta.');
+    let anterior: any = null;
+    if (atual.vendedor_id) {
+      const result = await ctx.supabase.from('vendedores').select('id,nome,ativo').eq('id', atual.vendedor_id).maybeSingle();
+      if (result.error) throw new Error(result.error.message);
+      anterior = { id: atual.vendedor_id, nome: result.data?.nome ?? null, ativo: result.data?.ativo ?? null };
+    }
+    return {
+      corretor_atual: anterior,
+      corretor_proposto: { id: proposto.id, nome: proposto.nome, ativo: proposto.ativo },
+      situacao_corretor: atual.vendedor_id === proposto.id ? 'ja_vinculado' : atual.vendedor_id ? 'conflito' : 'alterar',
+    };
+  }
+
   async function montarUpdates(args: Record<string, any>, atual: Record<string, any>) {
     if (atual.cancelado || STATUS_CANCELADO.includes(String(atual.status))) throw new Error('Lançamento cancelado é histórico.');
     const isDespesa = args.tipo_lancamento === 'despesa';
@@ -1124,6 +1162,10 @@ export function buildServer(ctx: Ctx) {
     }
     if (updates.setor_id && updates.setor_id !== atual.setor_id) await referenciaAtiva('setores_despesa', updates.setor_id, 'Setor');
     if (isDespesa) {
+      if (args.vendedor_id !== undefined && args.vendedor_id !== atual.vendedor_id) {
+        if (atual.vendedor_id) throw new Error('Conflito: a despesa já possui outro Corretor; vínculo preservado.');
+        updates.vendedor_id = args.vendedor_id;
+      }
       if (args.tipo !== undefined) updates.tipo = args.tipo;
       if (args.operadora !== undefined || args.vendedor !== undefined) throw new Error('Operadora e vendedor só se aplicam a receitas.');
     } else {
@@ -1138,18 +1180,28 @@ export function buildServer(ctx: Ctx) {
     TOOL.PREPARAR_ALTERACAO_LANCAMENTO,
     {
       title: 'Preparar alteração de lançamento',
-      description: 'Lê o lançamento atual e cria uma operação PENDENTE com o comparativo antes/depois. Não altera nada até "confirmar_operacao".',
+      description: 'Lê o lançamento atual e cria uma operação PENDENTE com o comparativo antes/depois. Para vincular Corretor à despesa, bastam id e vendedor_id; mostra atual/proposto, aceita inativo e bloqueia vínculo diferente. Não altera nada até "confirmar_operacao".',
       inputSchema: { ...alteracaoShape },
       annotations: RW_PREP,
     },
     async (args) => {
       try {
         assertNoIdentityArgs(args);
+        if (args.tipo_lancamento === undefined) {
+          if (args.vendedor_id === undefined) return fail('Informe tipo_lancamento nas alterações sem vendedor_id.');
+          args.tipo_lancamento = 'despesa';
+        }
         const tabela = TABELA[args.tipo_lancamento];
         const { data: atual, error } = await ctx.supabase.from(tabela).select('*').eq('id', args.id).maybeSingle();
         if (error) return fail(error.message);
         if (!atual) return fail('Lançamento não encontrado.');
+        const corretor = await previaCorretor(args, atual);
+        if (corretor?.situacao_corretor === 'conflito') {
+          const item = { id: args.id, ...corretor };
+          return { ...text({ status: 'conflito', confirmation_id: null, previa: [item], conflitos: [item], resumo: 'A despesa já possui outro Corretor. Nenhum vínculo será sobrescrito.' }), isError: true };
+        }
         const updates = await montarUpdates(args as any, atual);
+        if (corretor && !buildDiff(sanitize(atual) as Record<string, unknown>, updates).length) return text({ status: 'sem_alteracoes', confirmation_id: null, previa: [{ id: args.id, ...corretor }], ignorados: [args.id], resumo: 'Vínculo já correto; nenhum campo foi regravado.' });
         if (!Object.keys(updates).length) return fail('Informe ao menos um campo para alterar.');
         const before = sanitize(atual) as Record<string, unknown>;
         const diff = buildDiff(before, updates);
@@ -1171,6 +1223,7 @@ export function buildServer(ctx: Ctx) {
           antes: before,
           depois: sanitize({ ...atual, ...updates }) as Record<string, unknown>,
           alteracoes: diff,
+          ...(corretor ? { ...corretor, previa: [{ id: args.id, ...corretor, alteracoes: diff }] } : {}),
           proximo_passo: 'Peça a confirmação explícita do usuário antes de chamar confirmar_operacao.',
         });
       } catch (e) {
@@ -1231,6 +1284,13 @@ export function buildServer(ctx: Ctx) {
         if (opErr) return fail(opErr.message);
         const check = canConfirm(op as any);
         if (!check.ok) return fail((check as { ok: false; reason: string }).reason);
+
+        // Revalida acesso pelo cliente autenticado antes da RPC privilegiada.
+        for (const item of op?.plano?.updates ?? []) {
+          if (item.tabela !== 'despesas' || item.patch?.vendedor_id === undefined) continue;
+          const { data: vendedor, error } = await ctx.supabase.from('vendedores').select('id').eq('id', item.patch.vendedor_id).maybeSingle();
+          if (error || !vendedor) return fail('Corretor não encontrado ou sem acesso no cadastro desta conta. Refaça a prévia.');
+        }
 
         // Um ÚNICO RPC faz reserva + validação + gravação + auditoria na MESMA transação,
         // lendo SOMENTE o plano persistido na prévia. Nada do cliente entra aqui.
@@ -1399,6 +1459,7 @@ export function buildServer(ctx: Ctx) {
       title: 'Preparar alteração em lote',
       description:
         'Prepara a alteração de vários lançamentos com prévia individual e UM único confirmation_id. ' +
+        'Aceita id e vendedor_id por despesa, mostra Corretor atual/proposto, ignora vínculos corretos e bloqueia conflitos. ' +
         'A confirmação aplica tudo numa única transação no banco: se um item falhar, nenhum é alterado.',
       inputSchema: {
         itens: z
@@ -1416,7 +1477,13 @@ export function buildServer(ctx: Ctx) {
         const vistos = new Set<string>();
         const previa: any[] = [];
         const itens: any[] = [];
+        const ignorados: string[] = [];
+        const conflitos: any[] = [];
         for (const item of args.itens as any[]) {
+          if (item.tipo_lancamento === undefined) {
+            if (item.vendedor_id === undefined) return fail('Informe tipo_lancamento nas alterações sem vendedor_id.');
+            item.tipo_lancamento = 'despesa';
+          }
           const chave = `${item.tipo_lancamento}:${item.id}`;
           if (vistos.has(chave)) return fail(`O lançamento ${item.id} aparece mais de uma vez no lote. Nenhuma operação foi criada.`);
           vistos.add(chave);
@@ -1424,14 +1491,25 @@ export function buildServer(ctx: Ctx) {
           const { data: atual, error } = await ctx.supabase.from(tabela).select('*').eq('id', item.id).maybeSingle();
           if (error) return fail(error.message);
           if (!atual) return fail(`Lançamento ${item.id} não encontrado ou sem acesso. Nenhuma operação foi criada.`);
+          const corretor = await previaCorretor(item, atual);
+          if (corretor?.situacao_corretor === 'conflito') {
+            const conflito = { tabela, id: item.id, descricao: atual.descricao, ...corretor };
+            previa.push(conflito); conflitos.push(conflito); continue;
+          }
           const updates = await montarUpdates(item, atual);
+          const diff = buildDiff(sanitize(atual) as Record<string, unknown>, updates);
+          if (corretor && !diff.length) {
+            ignorados.push(item.id);
+            previa.push({ tabela, id: item.id, descricao: atual.descricao, ...corretor, alteracoes: [], resumo: 'Vínculo já correto; ignorado sem regravar.' });
+            continue;
+          }
           if (!Object.keys(updates).length) return fail(`Nenhum campo informado para o lançamento ${item.id}.`);
-          const before = sanitize(atual) as Record<string, unknown>;
-          const diff = buildDiff(before, updates);
           if (!diff.length) return fail(`Os valores informados para ${item.id} já são os atuais. Nenhuma operação foi criada.`);
           itens.push({ tabela, id: item.id, versao: atual.versao ?? null, patch: updates });
-          previa.push({ tabela, id: item.id, descricao: atual.descricao, alteracoes: diff, resumo: describeDiff(diff) });
+          previa.push({ tabela, id: item.id, descricao: atual.descricao, ...(corretor ?? {}), alteracoes: diff, resumo: describeDiff(diff) });
         }
+        if (conflitos.length) return { ...text({ status: 'conflito', confirmation_id: null, previa, conflitos, ignorados, resumo: 'Lote bloqueado: há despesas vinculadas a outro Corretor. Nenhuma operação foi criada.' }), isError: true };
+        if (!itens.length) return text({ status: 'sem_alteracoes', confirmation_id: null, previa, ignorados, resumo: 'Todos os vínculos já estão corretos; nenhum campo foi regravado.' });
         const summary = `Alterar ${itens.length} lançamento(s) em lote${args.motivo ? ` — ${args.motivo}` : ''}.`;
         const op = await registrarOperacao(ctx, TOOL.PREPARAR_ALTERACAO_LOTE, args as any, previa, { itens }, summary);
         return text({
@@ -1440,6 +1518,7 @@ export function buildServer(ctx: Ctx) {
           status: 'pending',
           resumo: summary,
           total_itens: itens.length,
+          ignorados,
           previa,
           proximo_passo: 'Mostre a prévia item a item e só chame confirmar_operacao após o aceite explícito. A aplicação é atômica.',
         });
