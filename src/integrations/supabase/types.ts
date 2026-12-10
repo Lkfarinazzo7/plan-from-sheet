@@ -22,6 +22,7 @@ export type Database = {
           nome: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           created_at?: string
@@ -49,6 +50,7 @@ export type Database = {
           updated_at: string
           versao: number
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           created_at?: string
@@ -96,6 +98,7 @@ export type Database = {
           user_id: string
           valor_contrato: number
         }
+        ComputedFields: never
         Insert: {
           corretor_id?: string | null
           corretor_pago?: boolean
@@ -192,6 +195,7 @@ export type Database = {
           valor: number
           vendedor_id: string
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           categoria_id?: string | null
@@ -274,6 +278,7 @@ export type Database = {
           vendedor_id: string | null
           versao: number
         }
+        ComputedFields: never
         Insert: {
           cancelado?: boolean
           cancelado_em?: string | null
@@ -425,6 +430,7 @@ export type Database = {
           vencimento: string | null
           versao: number | null
         }
+        ComputedFields: never
         Insert: {
           cancelado?: boolean | null
           cancelado_em?: string | null
@@ -490,6 +496,7 @@ export type Database = {
           supervisor_id: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           created_at?: string
@@ -528,6 +535,7 @@ export type Database = {
           tabela: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           acao: string
           antes?: Json | null
@@ -563,7 +571,7 @@ export type Database = {
       mcp_operacoes: {
         Row: {
           after_data: Json | null
-          arguments: Json
+          arguments: NonNullable<Json>
           before_data: Json | null
           created_at: string
           error: string | null
@@ -579,9 +587,10 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           after_data?: Json | null
-          arguments?: Json
+          arguments?: NonNullable<Json>
           before_data?: Json | null
           created_at?: string
           error?: string | null
@@ -599,7 +608,7 @@ export type Database = {
         }
         Update: {
           after_data?: Json | null
-          arguments?: Json
+          arguments?: NonNullable<Json>
           before_data?: Json | null
           created_at?: string
           error?: string | null
@@ -625,6 +634,7 @@ export type Database = {
           updated_at: string
           valor: number
         }
+        ComputedFields: never
         Insert: {
           chave: string
           created_at?: string
@@ -648,6 +658,7 @@ export type Database = {
           id: string
           nome: string
         }
+        ComputedFields: never
         Insert: {
           ativa?: boolean
           created_at?: string
@@ -685,6 +696,7 @@ export type Database = {
           valor_mensal: number
           vendedor_id: string | null
         }
+        ComputedFields: never
         Insert: {
           canal_id?: string | null
           cliente: string
@@ -745,6 +757,7 @@ export type Database = {
           valor_proposta: number
           vendedor_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -822,6 +835,7 @@ export type Database = {
           vendedor_id: string
           versao: number
         }
+        ComputedFields: never
         Insert: {
           cancelado?: boolean
           cancelado_em?: string | null
@@ -994,6 +1008,7 @@ export type Database = {
           vendedor_id: string | null
           versao: number | null
         }
+        ComputedFields: never
         Insert: {
           cancelado?: boolean | null
           cancelado_em?: string | null
@@ -1077,6 +1092,7 @@ export type Database = {
           user_id: string
           versao: number
         }
+        ComputedFields: never
         Insert: {
           ativa?: boolean
           categoria_id?: string | null
@@ -1147,6 +1163,7 @@ export type Database = {
           id: string
           nome: string
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           created_at?: string
@@ -1172,6 +1189,7 @@ export type Database = {
           updated_at: string
           versao: number
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           categoria_id: string
@@ -1210,6 +1228,7 @@ export type Database = {
           nome: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           created_at?: string
@@ -1233,6 +1252,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1256,6 +1276,7 @@ export type Database = {
           nome: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           ativo?: boolean
           created_at?: string
@@ -1295,6 +1316,7 @@ export type Database = {
           receita_recebida: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
@@ -1323,7 +1345,7 @@ export type Database = {
         Returns: boolean
       }
       list_users_with_roles: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           email: string
           roles: Database["public"]["Enums"]["app_role"][]
@@ -1338,7 +1360,7 @@ export type Database = {
         Args: { _id: string }
         Returns: {
           after_data: Json | null
-          arguments: Json
+          arguments: NonNullable<Json>
           before_data: Json | null
           created_at: string
           error: string | null
